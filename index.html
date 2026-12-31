@@ -1,0 +1,75 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Midway to JHB</title>
+<style>
+body{font:16px system-ui;margin:12px;max-width:480px}
+section{border:1px solid #888;border-radius:8px;padding:10px;margin:8px 0}
+button{font:inherit;padding:10px;margin:4px 4px 0 0}
+</style>
+<h3>Midway → Johannesburg</h3>
+<p><small>Unofficial. Rider-reported, not live PRASA data.</small></p>
+<p id="msg">Loading…</p>
+<div id="list"></div>
+<input id="code" placeholder="Volunteer code (optional)">
+<script>
+const API = 'PASTE_YOUR_/exec_URL_HERE';
+const LABEL = {UNVERIFIED:'Scheduled, unverified',POSSIBLE:'Possible delay',DELAY:'Delay reported',
+  CANCELLED:'Cancelled',CONFLICT:'Conflicting reports',SEEN:'Rider saw it'};
+const store = {
+  get(k){ try { return localStorage.getItem(k) } catch { return null } },
+  set(k,v){ try { localStorage.setItem(k,v) } catch {} }
+};
+const rider = store.get('rider') || 'r' + Math.random().toString(36).slice(2,12);
+store.set('rider', rider);
+const $ = id => document.getElementById(id);
+function el(tag, text, parent){
+  const e = document.createElement(tag);
+  e.textContent = text; parent.append(e); return e;
+}
+function render(s, stale){
+  const list = $('list'); list.textContent = '';
+  const now = new Date().toLocaleTimeString('en-GB',{timeZone:'Africa/Johannesburg'}).slice(0,5);
+  const m = t => +t.slice(0,2)*60 + +t.slice(3);
+  $('msg').textContent = (stale ? 'OFFLINE, old data from ' : 'Synced ') +
+    s.date + ' ' + s.synced + (s.note ? '. ' + s.note : '');
+  const show = s.trains.filter(t => m(t.dep) >= m(now) - 90).slice(0,3);
+  show.forEach(t => {
+    const box = el('section','',list);
+    el('b', t.dep + ' → ' + t.arr + ' · ' + (stale ? 'Status unknown' : LABEL[t.status]), box);
+    if (!stale && t.count) el('div', t.count + ' reports, latest ' + t.age + ' min ago', box);
+    [['ARRIVED','Arrived'],['NOTHERE','Not here'],['LEFT','Left'],['CANCEL','Cancel notice']]
+      .forEach(([type,label]) => el('button',label,box).onclick = () => send(t.id,type));
+    el('button','Share',box).onclick = () => open('https://wa.me/?text=' + encodeURIComponent(
+      `Train ${t.dep} ${s.date}: ${LABEL[t.status]} (unofficial, as at ${s.synced})`));
+  });
+  const trouble = !show.length || show.some(t => ['DELAY','CANCELLED','CONFLICT'].includes(t.status));
+  if (trouble || s.mode !== 'NORMAL') {
+    const box = el('section','',list);
+    el('b', show.length ? 'Backup options' : 'No train listed. Backup options', box);
+    s.fallbacks.forEach(f => el('div', `${f.option}: ${f.detail} (checked ${f.verified_on})`, box));
+    if (!s.fallbacks.length) el('div','No verified alternative on file.',box);
+  }
+}
+async function load(){
+  try {
+    const s = await (await fetch(API)).json();
+    store.set('last', JSON.stringify(s)); render(s);
+  } catch {
+    const old = store.get('last');
+    if (old) render(JSON.parse(old), true); else $('msg').textContent = 'No connection';
+  }
+}
+async function send(train, type){
+  $('msg').textContent = 'Sending…';
+  try {
+    const res = await fetch(API, {method:'POST', headers:{'Content-Type':'text/plain'},
+      body: JSON.stringify({train, type, rider, code:$('code').value.trim()})});
+    const s = await res.json();
+    if (s.error) $('msg').textContent = s.error; else render(s);
+  } catch { $('msg').textContent = 'Not sent. Try again when online.'; }
+}
+load(); setInterval(load, 60000);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
