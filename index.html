@@ -1,65 +1,153 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light dark">
 <title>Midway to JHB</title>
 <style>
-body{font:16px system-ui;margin:12px;max-width:480px}
-section{border:1px solid #888;border-radius:8px;padding:10px;margin:8px 0}
-button{font:inherit;padding:10px;margin:4px 4px 0 0}
+:root{color-scheme:light;--bg:#f2f4f7;--card:#fff;--ink:#14213d;--mut:#5b6475;--line:#d8dce3}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#10131a;--card:#1b202a;--ink:#f1f3f7;--mut:#a4adbd;--line:#343b49}}
+*{box-sizing:border-box}
+body{font:16px system-ui;margin:0 auto;padding:10px;max-width:420px;background:var(--bg);color:var(--ink)}
+h1{font-size:18px;margin:2px 0}
+small,.mut{color:var(--mut);font-size:13px}
+.row{display:flex;gap:6px;margin:8px 0;overflow-x:auto}
+button,input{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;min-height:44px}
+.row button{flex:1;font-size:14px;white-space:nowrap}
+.on{border:2px solid var(--ink)!important;font-weight:700}
+input{width:100%;padding:0 10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin:8px 0}
+.time{font-size:44px;font-weight:800;line-height:1.1}
+.count{font-size:20px;font-weight:600}
+.pill{display:inline-block;border-radius:99px;padding:4px 12px;font-weight:700;font-size:14px;background:#e3e6ec;color:#14213d}
+.ok{background:#c9f0d3;color:#0b4d22}.warn{background:#ffe3a3;color:#5a3b00}.bad{background:#ffc9c4;color:#7a0c05}
+.big{display:block;width:100%;min-height:58px;margin-top:8px;font-size:19px;font-weight:700;border:0}
+button:disabled{opacity:.35}
 </style>
-<h3>Midway → Johannesburg</h3>
-<p><small>Unofficial. Rider-reported, not live PRASA data.</small></p>
-<p id="msg">Loading…</p>
-<div id="list"></div>
-<input id="code" placeholder="Volunteer code (optional)">
+<h1>Midway → Johannesburg</h1>
+<small>Unofficial. Rider-reported, not live PRASA data.</small>
+<div class="row" id="types"></div>
+<input type="date" id="date" aria-label="Travel date">
+<p id="msg" class="mut" role="status">Loading…</p>
+<main id="view"></main>
+<details><summary class="mut">Volunteer code</summary><input id="code"></details>
+<p id="me" class="mut"></p>
 <script>
-const API = 'https://script.google.com/macros/s/AKfycbwllaTz6O9BSUI74B7tJhQuKaczVihpKct7D-in7Js9SZedQ-EzeojbCiWqHWtJD769/exec';
-const LABEL = {UNVERIFIED:'Scheduled, unverified',POSSIBLE:'Possible delay',DELAY:'Delay reported',
-  CANCELLED:'Cancelled',CONFLICT:'Conflicting reports',SEEN:'Rider saw it'};
+const API = 'PASTE_YOUR_/exec_URL_HERE';
+const TYPES = {WD:'Weekday',SAT:'Saturday',SUN:'Sunday',PH:'Holiday'};
+const NONE = {PH:'No PRASA published holiday timetable',SUN:'No PRASA published Sunday timetable',
+  SAT:'Saturday times are not loaded',WD:'No timetabled trains on this date'};
+const LABEL = {UNVERIFIED:['Scheduled, unverified',''],POSSIBLE:['Possible delay','warn'],
+  DELAY:['Delay reported','bad'],CANCELLED:['Cancelled','bad'],CONFLICT:['Conflicting reports','warn'],
+  SEEN:['Reported on time','ok']};
+const WINDOW = {ONTIME:[-10,10],DELAYED:[5,90],CANCEL:[-30,90]};
+const $ = id => document.getElementById(id);
 const store = {
   get(k){ try { return localStorage.getItem(k) } catch { return null } },
   set(k,v){ try { localStorage.setItem(k,v) } catch {} }
 };
 const rider = store.get('rider') || 'r' + Math.random().toString(36).slice(2,12);
 store.set('rider', rider);
-const $ = id => document.getElementById(id);
-function el(tag, text, parent){
+let data, stale = false, date, pick;
+
+const saNow = () => new Date(Date.now() + 2*3600000).toISOString(); // SA is UTC+2
+const today = () => saNow().slice(0,10);
+const mins = t => +t.slice(0,2)*60 + +t.slice(3,5);
+const addDays = (d,n) => new Date(Date.parse(d+'T12:00:00Z') + n*86400000).toISOString().slice(0,10);
+const nice = d => new Date(d+'T12:00:00Z').toLocaleDateString('en-ZA',{weekday:'short',day:'numeric',month:'short',timeZone:'UTC'});
+function el(tag, text, parent, cls){
   const e = document.createElement(tag);
-  e.textContent = text; parent.append(e); return e;
+  e.textContent = text; if (cls) e.className = cls; parent.append(e); return e;
 }
-function render(s, stale){
-  const list = $('list'); list.textContent = '';
-  const now = new Date().toLocaleTimeString('en-GB',{timeZone:'Africa/Johannesburg'}).slice(0,5);
-  const m = t => +t.slice(0,2)*60 + +t.slice(3);
-  $('msg').textContent = (stale ? 'OFFLINE, old data from ' : 'Synced ') +
-    s.date + ' ' + s.synced + (s.note ? '. ' + s.note : '');
-  const show = s.trains.filter(t => m(t.dep) >= m(now) - 90).slice(0,3);
-  show.forEach(t => {
-    const box = el('section','',list);
-    el('b', t.dep + ' → ' + t.arr + ' · ' + (stale ? 'Status unknown' : LABEL[t.status]), box);
-    if (!stale && t.count) el('div', t.count + ' reports, latest ' + t.age + ' min ago', box);
-    [['ARRIVED','Arrived'],['NOTHERE','Not here'],['LEFT','Left'],['CANCEL','Cancel notice']]
-      .forEach(([type,label]) => el('button',label,box).onclick = () => send(t.id,type));
-    el('button','Share',box).onclick = () => open('https://wa.me/?text=' + encodeURIComponent(
-      `Train ${t.dep} ${s.date}: ${LABEL[t.status]} (unofficial, as at ${s.synced})`));
+function dayInfo(d){
+  const ex = data.exceptions.find(e => e.date === d && e.train === '*');
+  const dow = new Date(d+'T12:00:00Z').getUTCDay();
+  const type = data.holidays[d] ? 'PH' : dow === 0 ? 'SUN' : dow === 6 ? 'SAT' : 'WD';
+  const mode = ex ? ex.mode : '';
+  return {type, run: mode !== 'NONE' && (mode === 'NORMAL' || type === 'WD'), note: ex ? ex.note : ''};
+}
+function nextDate(test, from){
+  for (let i = 0; i < 370; i++){ const d = addDays(from,i); if (test(dayInfo(d))) return d; }
+}
+function go(d){ if (d){ date = d; pick = null; render(); } }
+
+function render(){
+  if (!data) return;
+  const view = $('view'), day = dayInfo(date), isToday = date === today();
+  const now = mins(saNow().slice(11,16));
+  view.textContent = ''; $('types').textContent = ''; $('date').value = date;
+  Object.entries(TYPES).forEach(([k,name]) => {
+    el('button', name, $('types'), k === day.type ? 'on' : '').onclick =
+      () => go(nextDate(x => x.type === k, today()));
   });
-  const trouble = !show.length || show.some(t => ['DELAY','CANCELLED','CONFLICT'].includes(t.status));
-  if (trouble || s.mode !== 'NORMAL') {
-    const box = el('section','',list);
-    el('b', show.length ? 'Backup options' : 'No train listed. Backup options', box);
-    s.fallbacks.forEach(f => el('div', `${f.option}: ${f.detail} (checked ${f.verified_on})`, box));
-    if (!s.fallbacks.length) el('div','No verified alternative on file.',box);
+  $('msg').textContent = (stale ? 'OFFLINE, saved data. ' : 'Synced ' + data.synced + '. ') +
+    nice(date) + (data.holidays[date] ? ', ' + data.holidays[date] : '') + (day.note ? '. ' + day.note : '');
+  if (!Object.keys(data.holidays).some(d => d.startsWith(date.slice(0,4))))
+    el('div','Holidays for this year are not loaded.',view,'card');
+
+  let trouble = !day.run;
+  if (!day.run){
+    const c = el('div','',view,'card');
+    el('span', NONE[day.type], c, 'pill warn');
+    el('p','Use a backup option below and confirm it before you leave.',c);
+  } else {
+    const list = data.trains;
+    const def = isToday ? list.find(t => mins(t.dep) >= now - 20) : list[0];
+    const t = list.find(x => x.id === pick) || def || list[list.length-1];
+    const times = el('div','',view,'row');
+    list.forEach(x => el('button', x.dep, times, x === t ? 'on' : '').onclick = () => { pick = x.id; render(); });
+    const c = el('div','',view,'card');
+    const live = isToday && !stale;
+    const [text,tone] = live ? LABEL[t.status] : [isToday ? 'Status unknown' : 'Scheduled',''];
+    el('span', text, c, 'pill ' + tone);
+    el('div', t.dep, c, 'time');
+    const left = (Date.parse(date+'T'+t.dep+':00+02:00') - Date.now()) / 60000;
+    const m = Math.ceil(Math.abs(left)), h = Math.floor(m/60);
+    const span = h >= 48 ? Math.floor(h/24)+' days' : (h ? h+' h ' : '') + m%60 + ' min';
+    el('div', left > 0 ? 'Leaves in ' + span : 'Was due ' + span + ' ago', c, 'count');
+    el('div', 'Due in Johannesburg ' + t.arr + (live && t.count ? ' · ' + t.count + ' report(s), ' + t.age + ' min ago' : ''), c, 'mut');
+    const late = now - mins(t.dep);
+    [['ONTIME','On time','ok'],['DELAYED','Delayed','warn'],['CANCEL','Cancelled','bad']].forEach(([type,name,cls]) => {
+      const b = el('button', name, c, 'big ' + cls);
+      b.disabled = !isToday || late < WINDOW[type][0] || late > WINDOW[type][1];
+      b.onclick = () => send(t.id, type);
+    });
+    el('div','On time: 10 min either side. Delayed: from 5 min after.',c,'mut');
+    el('button','Share on WhatsApp',c,'big').onclick = () => open('https://wa.me/?text=' + encodeURIComponent(
+      `${t.dep} Midway to JHB, ${nice(date)}: ${text} (unofficial). ${location.href}`));
+    trouble = live && ['DELAY','CANCELLED','CONFLICT'].includes(t.status) || !!day.note;
   }
+  if (trouble){
+    const c = el('div','',view,'card');
+    el('b','Backup taxi / bus',c);
+    const list = data.fallbacks.filter(f => !f.days || f.days.toUpperCase().split(',').map(x => x.trim()).includes(day.type));
+    list.forEach(f => el('p', `${f.option}: ${f.detail} (checked ${f.verified_on})`, c));
+    if (!list.length) el('p','No verified option on file yet. Check at the rank before relying on one.',c);
+  }
+  if (!day.run || (isToday && data.trains.every(t => mins(t.dep) < now))){
+    const n = nextDate(x => x.run, addDays(date,1));
+    if (n) el('button','Next train day: ' + nice(n), view, 'big').onclick = () => go(n);
+  }
+  $('me').textContent = 'Your scout code: ' + rider + ' · streak: ' + streak() + ' weekday(s)';
+}
+function streak(){
+  const done = JSON.parse(store.get('days') || '[]');
+  let d = today(), n = 0;
+  if (!done.includes(d)) d = addDays(d,-1);
+  for (let i = 0; i < 60; i++, d = addDays(d,-1)){
+    if (done.includes(d)) n++; else if (dayInfo(d).run) break;
+  }
+  return n;
 }
 async function load(){
   try {
     const s = await (await fetch(API)).json();
-    store.set('last', JSON.stringify(s)); render(s);
+    if (!s.holidays) throw 0;
+    data = s; stale = false; store.set('v2', JSON.stringify(s));
   } catch {
-    const old = store.get('last');
-    if (old) render(JSON.parse(old), true); else $('msg').textContent = 'No connection';
+    const old = store.get('v2');
+    if (!old){ $('msg').textContent = 'No connection, or the script needs a new version.'; return; }
+    data = JSON.parse(old); stale = true;
   }
+  render();
 }
 async function send(train, type){
   $('msg').textContent = 'Sending…';
@@ -67,9 +155,15 @@ async function send(train, type){
     const res = await fetch(API, {method:'POST', headers:{'Content-Type':'text/plain'},
       body: JSON.stringify({train, type, rider, code:$('code').value.trim()})});
     const s = await res.json();
-    if (s.error) $('msg').textContent = s.error; else render(s);
+    if (s.error){ $('msg').textContent = s.error; return; }
+    data = s; stale = false; pick = train;
+    const done = JSON.parse(store.get('days') || '[]');
+    if (!done.includes(s.date)) store.set('days', JSON.stringify([...done, s.date].slice(-60)));
+    render(); $('msg').textContent = 'Thanks, report saved.';
   } catch { $('msg').textContent = 'Not sent. Try again when online.'; }
 }
+date = today();
+$('date').onchange = e => go(e.target.value);
 load(); setInterval(load, 60000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
